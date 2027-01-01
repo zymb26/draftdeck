@@ -1,0 +1,32 @@
+# Signing keys, secrets, and local configs
+*.jks
+*.keystore
+*.p12
+*.b64
+*.pem
+*.key
+keystore.properties
+local.properties
+secrets.*
+.env
+.env.*
+google-services.json
+
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
