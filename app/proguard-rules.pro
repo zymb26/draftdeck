@@ -13,6 +13,9 @@
 -keepclassmembers class io.github.zymb26.draftdeck.data.** {
     *** Companion;
 }
+-keepclassmembers class io.github.zymb26.draftdeck.data.**$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keepclasseswithmembers class io.github.zymb26.draftdeck.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
@@ -20,6 +23,9 @@
 -keep,includedescriptorclasses class io.github.zymb26.draftdeck.ai.**$$serializer { *; }
 -keepclassmembers class io.github.zymb26.draftdeck.ai.** {
     *** Companion;
+}
+-keepclassmembers class io.github.zymb26.draftdeck.ai.**$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclasseswithmembers class io.github.zymb26.draftdeck.ai.** {
     kotlinx.serialization.KSerializer serializer(...);

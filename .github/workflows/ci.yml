@@ -25,5 +25,5 @@ jobs:
         with:
           gradle-version: '9.1.0'
 
-      - name: Assemble Debug & Run Unit Tests
-        run: gradle assembleDebug testDebugUnitTest --stacktrace
+      - name: Assemble Debug, Run Unit Tests & Verify Unsigned Release (R8)
+        run: gradle assembleDebug testDebugUnitTest assembleRelease --stacktrace

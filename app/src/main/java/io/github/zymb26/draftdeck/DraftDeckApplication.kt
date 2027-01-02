@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
+import io.github.zymb26.draftdeck.ai.GroqSttProvider
+import io.github.zymb26.draftdeck.data.SpikeKeyStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,9 +24,20 @@ class DraftDeckApplication : Application() {
         )
     }
 
+    val spikeKeyStore: SpikeKeyStore by lazy {
+        SpikeKeyStore(prefsDataStore)
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .build()
+    }
+
+    val groqSttProvider: GroqSttProvider by lazy {
+        GroqSttProvider(
+            okHttpClient = okHttpClient,
+            apiKeyProvider = { spikeKeyStore.getGroqApiKey() },
+        )
     }
 }

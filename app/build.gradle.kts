@@ -15,7 +15,7 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toIntOrNull() ?: 1
-        versionName = providers.environmentVariable("APP_VERSION_NAME").orNull?.removePrefix("v") ?: "0.0.1-skeleton"
+        versionName = providers.environmentVariable("APP_VERSION_NAME").orNull?.removePrefix("v") ?: "0.1.0-mic"
     }
 
     val keystorePath = System.getenv("KEYSTORE_PATH")
