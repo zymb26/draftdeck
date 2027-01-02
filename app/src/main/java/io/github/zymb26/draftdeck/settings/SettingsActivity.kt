@@ -15,6 +15,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -41,9 +42,11 @@ class SettingsActivity : ComponentActivity() {
     private lateinit var apiKeyStatusView: TextView
     private lateinit var apiKeyFeedbackView: TextView
     private lateinit var apiKeyInput: EditText
+    private lateinit var pasteClipboardBtn: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
 
         val keyStore = (application as DraftDeckApplication).spikeKeyStore
 
@@ -138,7 +141,7 @@ class SettingsActivity : ComponentActivity() {
             }
         }
 
-        val pasteClipboardBtn = createRowButton("Paste from Clipboard", addLeftMargin = true) {
+        pasteClipboardBtn = createRowButton("Paste from Clipboard", addLeftMargin = true) {
             val clipboard = getSystemService(ClipboardManager::class.java)
             val clipText = clipboard?.primaryClip
                 ?.takeIf { it.itemCount > 0 }
@@ -235,6 +238,10 @@ class SettingsActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatuses()
+        if (currentFocus == null || currentFocus === apiKeyInput) {
+            apiKeyInput.clearFocus()
+            pasteClipboardBtn.requestFocus()
+        }
     }
 
     override fun onDestroy() {

@@ -46,13 +46,15 @@ class WavEncoderTest {
     }
 
     @Test
-    fun computes20msPeakAndMeanRmsAndEnforcesSilenceFloor() {
+    fun rejectsZerosQuietHumAndBriefMidClipClickTransientsAsDeadSilence() {
         // 500 ms all zeros -> dead silence
         val zeros = ByteArray(16_000)
         val zeroResult = WavEncoder.validateAndEncode(zeros)
         assertTrue(zeroResult is CaptureValidation.DeadSilence)
         val zeroAnalysis = (zeroResult as CaptureValidation.DeadSilence).analysis
         assertEquals(0L, zeroAnalysis.nonZeroSamples)
+        assertEquals(0, zeroAnalysis.activeWindowCount)
+        assertEquals(15, zeroAnalysis.evaluatedWindowCount)
         assertEquals(0.0, zeroAnalysis.peakWindowRms, 1e-6)
         assertEquals(0.0, zeroAnalysis.meanWindowRms, 1e-6)
 
@@ -60,22 +62,59 @@ class WavEncoderTest {
         val quietHum = makeConstantAmplitudePcm(sampleCount = 8000, amplitude = 50)
         val quietResult = WavEncoder.validateAndEncode(quietHum)
         assertTrue(quietResult is CaptureValidation.DeadSilence)
-        assertTrue((quietResult as CaptureValidation.DeadSilence).analysis.peakWindowRms < 0.002)
+        assertEquals(0, (quietResult as CaptureValidation.DeadSilence).analysis.activeWindowCount)
+        assertTrue(quietResult.analysis.peakWindowRms < 0.002)
 
-        // 500 ms (25 x 20 ms windows): 1 active window (amp 3277 -> RMS ~0.10) + 24 silent windows
-        val burstPcm = ByteArray(8000 * 2)
-        val windowSamples = WavEncoder.WINDOW_SAMPLES
-        for (i in 0 until windowSamples) {
-            burstPcm[i * 2] = (3277 and 0xFF).toByte()
-            burstPcm[i * 2 + 1] = ((3277 ushr 8) and 0xFF).toByte()
-        }
-        val burstResult = WavEncoder.validateAndEncode(burstPcm)
-        assertTrue(burstResult is CaptureValidation.Valid)
-        val burstAnalysis = (burstResult as CaptureValidation.Valid).analysis
-        assertEquals(25, burstAnalysis.windowCount)
-        assertEquals(windowSamples.toLong(), burstAnalysis.nonZeroSamples)
-        assertEquals(0.10, burstAnalysis.peakWindowRms, 0.001)
-        assertEquals(0.10 / 25.0, burstAnalysis.meanWindowRms, 0.0005)
+        // Single 20 ms click spike (amp 3277 -> RMS ~0.10) in middle of 500 ms silence -> dead silence
+        val singleClick = makeClipWithActiveWindows(totalWindows = 25, activeWindowIndices = listOf(12), amplitude = 3277)
+        val singleClickResult = WavEncoder.validateAndEncode(singleClick)
+        assertTrue(singleClickResult is CaptureValidation.DeadSilence)
+        val singleAnalysis = (singleClickResult as CaptureValidation.DeadSilence).analysis
+        assertEquals(25, singleAnalysis.windowCount)
+        assertEquals(15, singleAnalysis.evaluatedWindowCount)
+        assertEquals(1, singleAnalysis.activeWindowCount)
+        assertEquals(0.10, singleAnalysis.peakWindowRms, 0.001)
+        assertEquals(0.10 / 25.0, singleAnalysis.meanWindowRms, 0.0005)
+
+        // 40 ms (2-window) click/handling spike in middle of 500 ms silence -> dead silence
+        val doubleClick = makeClipWithActiveWindows(totalWindows = 25, activeWindowIndices = listOf(12, 13), amplitude = 3277)
+        val doubleClickResult = WavEncoder.validateAndEncode(doubleClick)
+        assertTrue(doubleClickResult is CaptureValidation.DeadSilence)
+        assertEquals(2, (doubleClickResult as CaptureValidation.DeadSilence).analysis.activeWindowCount)
+    }
+
+    @Test
+    fun ignoresLoudStartAndStopEdgeClicksWithin100msMargin() {
+        // 1.0 s clip (50 windows): loud clicks across first 100 ms (0..4) and last 100 ms (45..49), silent interior
+        val edgeWindows = (0..4).toList() + (45..49).toList()
+        val edgeClickPcm = makeClipWithActiveWindows(totalWindows = 50, activeWindowIndices = edgeWindows, amplitude = 8000)
+
+        val result = WavEncoder.validateAndEncode(edgeClickPcm)
+        assertTrue(result is CaptureValidation.DeadSilence)
+        val analysis = (result as CaptureValidation.DeadSilence).analysis
+        assertEquals(50, analysis.windowCount)
+        assertEquals(40, analysis.evaluatedWindowCount)
+        assertEquals(0, analysis.activeWindowCount)
+        assertTrue(analysis.peakWindowRms > 0.2)
+    }
+
+    @Test
+    fun acceptsSustainedInteriorSpeechAndPreservesUntrimmedWavPayload() {
+        // 500 ms clip (25 windows): 5 active interior windows (10..14) = 100 ms of speech energy -> Valid
+        val speechPcm = makeClipWithActiveWindows(
+            totalWindows = 25,
+            activeWindowIndices = listOf(10, 11, 12, 13, 14),
+            amplitude = 3277,
+        )
+        val result = WavEncoder.validateAndEncode(speechPcm)
+        assertTrue(result is CaptureValidation.Valid)
+        val valid = result as CaptureValidation.Valid
+        assertEquals(5, valid.analysis.activeWindowCount)
+        assertEquals(15, valid.analysis.evaluatedWindowCount)
+        assertEquals(0.10, valid.analysis.peakWindowRms, 0.001)
+        // Full untrimmed PCM payload must remain intact inside the encoded WAV
+        assertEquals(WavEncoder.WAV_HEADER_BYTES + speechPcm.size, valid.wavBytes.size)
+        assertArrayEquals(speechPcm, valid.wavBytes.copyOfRange(WavEncoder.WAV_HEADER_BYTES, valid.wavBytes.size))
     }
 
     @Test
@@ -100,6 +139,24 @@ class WavEncoderTest {
         assertEquals(6400L, altAnalysis.nonZeroSamples)
         assertEquals(0.125, altAnalysis.peakWindowRms, 1e-6)
         assertEquals(0.125, altAnalysis.meanWindowRms, 1e-6)
+    }
+
+    private fun makeClipWithActiveWindows(
+        totalWindows: Int,
+        activeWindowIndices: List<Int>,
+        amplitude: Short,
+    ): ByteArray {
+        val out = ByteArray(totalWindows * WavEncoder.WINDOW_BYTES)
+        val lo = (amplitude.toInt() and 0xFF).toByte()
+        val hi = ((amplitude.toInt() ushr 8) and 0xFF).toByte()
+        for (windowIdx in activeWindowIndices) {
+            val base = windowIdx * WavEncoder.WINDOW_BYTES
+            for (s in 0 until WavEncoder.WINDOW_SAMPLES) {
+                out[base + s * 2] = lo
+                out[base + s * 2 + 1] = hi
+            }
+        }
+        return out
     }
 
     private fun makeConstantAmplitudePcm(sampleCount: Int, amplitude: Short): ByteArray {

@@ -18,6 +18,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -68,6 +69,7 @@ class TvKeyboardService : InputMethodService() {
     private var telemetryView: TextView? = null
     private var buttonRow: LinearLayout? = null
     private val actionButtons = mutableListOf<TextView>()
+    private val swallowedDownKeyCodes = mutableSetOf<Int>()
     private val touchRect = Rect()
     private val cardWindowLoc = IntArray(2)
     private var virtualFocusIndex = 0
@@ -120,6 +122,7 @@ class TvKeyboardService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        swallowedDownKeyCodes.clear()
         unregisterVoiceToggleReceiver()
         if (::voicePipeline.isInitialized) {
             voicePipeline.abortSession(dropRetainedWav = true, statusMessage = "Destroyed")
@@ -296,7 +299,11 @@ class TvKeyboardService : InputMethodService() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (!isInputViewShown) return super.onKeyDown(keyCode, event)
+        if (!isInputViewShown) {
+            // Clear any stale entry if an earlier key-up was lost across a focus jump.
+            swallowedDownKeyCodes.remove(keyCode)
+            return super.onKeyDown(keyCode, event)
+        }
 
         if (!isNavKey(keyCode)) {
             voicePipeline.recordCapturedKey(
@@ -305,7 +312,11 @@ class TvKeyboardService : InputMethodService() {
         }
 
         if (keyCode == KeyEvent.KEYCODE_F9) {
-            if (activeField?.isPassword == true) return super.onKeyDown(keyCode, event)
+            if (activeField?.isPassword == true) {
+                swallowedDownKeyCodes.remove(keyCode)
+                return super.onKeyDown(keyCode, event)
+            }
+            swallowedDownKeyCodes.add(keyCode)
             if ((event?.repeatCount ?: 0) == 0) {
                 triggerVoiceToggle("Key: KEYCODE_F9")
             }
@@ -313,6 +324,7 @@ class TvKeyboardService : InputMethodService() {
         }
 
         if (isPhysicalMicKey(keyCode)) {
+            swallowedDownKeyCodes.add(keyCode)
             if (activeField?.isPassword == true) {
                 voicePipeline.abortSession(
                     dropRetainedWav = true,
@@ -327,22 +339,32 @@ class TvKeyboardService : InputMethodService() {
         if (actionButtons.isEmpty()) return super.onKeyDown(keyCode, event)
 
         return when (keyCode) {
-            KeyEvent.KEYCODE_BACK -> true
+            KeyEvent.KEYCODE_BACK -> {
+                swallowedDownKeyCodes.add(keyCode)
+                true
+            }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
+                swallowedDownKeyCodes.add(keyCode)
                 virtualFocusIndex = (virtualFocusIndex - 1 + actionButtons.size) % actionButtons.size
                 renderVirtualFocus()
                 true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                swallowedDownKeyCodes.add(keyCode)
                 virtualFocusIndex = (virtualFocusIndex + 1) % actionButtons.size
                 renderVirtualFocus()
                 true
             }
             KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN -> true
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                swallowedDownKeyCodes.add(keyCode)
+                true
+            }
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                // Record before performClick() so Hide/Settings/Switch KB never leaks KEY_UP after hiding.
+                swallowedDownKeyCodes.add(keyCode)
                 if ((event?.repeatCount ?: 0) == 0) {
                     actionButtons[virtualFocusIndex].performClick()
                 }
@@ -353,6 +375,13 @@ class TvKeyboardService : InputMethodService() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (swallowedDownKeyCodes.remove(keyCode)) {
+            if (isInputViewShown && !isNavKey(keyCode)) {
+                voicePipeline.recordCapturedKey("${KeyEvent.keyCodeToString(keyCode)} ($keyCode) UP")
+            }
+            return true
+        }
+
         if (!isInputViewShown) return super.onKeyUp(keyCode, event)
 
         if (!isNavKey(keyCode)) {
@@ -402,6 +431,11 @@ class TvKeyboardService : InputMethodService() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    private fun showKeyboardPicker() {
+        voicePipeline.abortSession(dropRetainedWav = true, statusMessage = "Ready")
+        getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
     }
 
     private fun renderPipelineState(state: VoiceState) {
@@ -481,7 +515,7 @@ class TvKeyboardService : InputMethodService() {
                 card.background = buildCardBackground(0xFFF59E0B.toInt())
                 status.setTextColor(0xFFFDE68A.toInt())
                 status.text = "STT Error: ${state.message}"
-                // Spec: never pin Hide ⌄ onto the Error strip.
+                // Spec: never pin Switch KB or Hide ⌄ onto the Error strip.
                 val actions = buildList {
                     if (state.canOpenSettings) add(DeckAction("Settings") { openSettings() })
                     add(DeckAction("Retry") {
@@ -500,6 +534,7 @@ class TvKeyboardService : InputMethodService() {
             voicePipeline.abortSession(dropRetainedWav = true, statusMessage = "Committed zero-composition text")
             currentInputConnection?.commitText("DraftDeck OK ", 1)
         },
+        DeckAction("Switch KB") { showKeyboardPicker() },
         DeckAction("Settings") { openSettings() },
         DeckAction("Hide ⌄") {
             voicePipeline.abortSession(dropRetainedWav = true)
@@ -510,8 +545,11 @@ class TvKeyboardService : InputMethodService() {
     private fun renderDiagnostics(diag: VoiceDiagnostics) {
         val view = telemetryView ?: return
         val floorTag = when {
+            diag.evaluatedWindowCount > 0 -> {
+                if (diag.activeWindowCount >= WavEncoder.MIN_ACTIVE_SPEECH_WINDOWS) "PASS" else "SILENCE"
+            }
             diag.totalSamples == 0L -> "n/a"
-            diag.peakWindowRms >= WavEncoder.DEAD_SILENCE_RMS_FLOOR -> "PASS"
+            diag.peakWindowRms >= WavEncoder.DEAD_SILENCE_RMS_FLOOR -> "LIVE"
             else -> "BELOW_FLOOR"
         }
         view.text = buildString {
@@ -520,10 +558,12 @@ class TvKeyboardService : InputMethodService() {
             appendLine(
                 String.format(
                     Locale.US,
-                    "RMS(20ms): live=%.4f peak=%.4f mean=%.4f [floor %.3f: %s]",
+                    "RMS(20ms): live=%.4f peak=%.4f mean=%.4f active=%d/%d [>=%.3f: %s]",
                     diag.liveWindowRms,
                     diag.peakWindowRms,
                     diag.meanWindowRms,
+                    diag.activeWindowCount,
+                    diag.evaluatedWindowCount,
                     WavEncoder.DEAD_SILENCE_RMS_FLOOR,
                     floorTag,
                 ),
@@ -545,12 +585,12 @@ class TvKeyboardService : InputMethodService() {
                 text = action.label
                 tag = action.accentColor
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f)
-                setPadding(20, 12, 20, 12)
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f)
+                setPadding(16, 12, 16, 12)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { if (index > 0) leftMargin = 12 }
+                ).apply { if (index > 0) leftMargin = 10 }
                 setOnClickListener {
                     virtualFocusIndex = index
                     renderVirtualFocus()

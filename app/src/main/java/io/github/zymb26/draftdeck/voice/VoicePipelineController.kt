@@ -155,6 +155,8 @@ class VoicePipelineController(
                     liveWindowRms = 0.0,
                     peakWindowRms = 0.0,
                     meanWindowRms = 0.0,
+                    activeWindowCount = 0,
+                    evaluatedWindowCount = 0,
                 )
                 _state.value = VoiceState.Recording(
                     elapsedMs = 0L,
@@ -258,9 +260,12 @@ class VoicePipelineController(
                 _state.value = VoiceState.Idle(
                     String.format(
                         Locale.US,
-                        "No speech detected (peak RMS %.4f < %.3f)",
-                        validation.analysis.peakWindowRms,
+                        "No speech detected (active %d/%d < %d @ %.3f; peak %.4f)",
+                        validation.analysis.activeWindowCount,
+                        validation.analysis.evaluatedWindowCount,
+                        WavEncoder.MIN_ACTIVE_SPEECH_WINDOWS,
                         WavEncoder.DEAD_SILENCE_RMS_FLOOR,
+                        validation.analysis.peakWindowRms,
                     ),
                 )
             }
@@ -327,6 +332,8 @@ class VoicePipelineController(
             durationMs = analysis.durationMs,
             peakWindowRms = analysis.peakWindowRms,
             meanWindowRms = analysis.meanWindowRms,
+            activeWindowCount = analysis.activeWindowCount,
+            evaluatedWindowCount = analysis.evaluatedWindowCount,
         )
     }
 

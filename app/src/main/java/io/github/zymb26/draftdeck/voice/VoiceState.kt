@@ -43,6 +43,8 @@ data class VoiceDiagnostics(
     val liveWindowRms: Double = 0.0,
     val peakWindowRms: Double = 0.0,
     val meanWindowRms: Double = 0.0,
+    val activeWindowCount: Int = 0,
+    val evaluatedWindowCount: Int = 0,
     val lastTriggerSource: String = "none",
     val lastCapturedKey: String = "none",
 )
